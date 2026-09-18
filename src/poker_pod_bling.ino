@@ -234,13 +234,24 @@ const uint8_t SCROLL_INTERVAL_MS = 60;
 unsigned long lastShimmerStart = 0;
 const unsigned long SHIMMER_INTERVAL_MS = 10000;
 const uint16_t SHIMMER_CHAR_MS = 250;    // one character's own glow-up-and-back
-const uint16_t SHIMMER_STAGGER_MS = 70;  // gap before the next character starts
+// Gap before the next character starts - deliberately >= SHIMMER_CHAR_MS so
+// at most one character is ever mid-glow at a time. At the old 70ms stagger,
+// a whole word's worth of characters had overlapping glow windows and could
+// be several-chars-bright simultaneously, which is exactly the kind of
+// multi-pixel near-white current draw showConfirmation()'s own comment
+// already warns causes scattered per-pixel color corruption on this
+// matrix - this showed up as glitching even on a plain static "numbers
+// showing" display once SHIMMER_PEAK below was raised. Capping it to one
+// bright character at a time keeps the peak brightness fix without
+// reintroducing that.
+const uint16_t SHIMMER_STAGGER_MS = 260;
 // How far toward white each glint reaches (0..1). Some palette colors (e.g.
 // bigColors[3]'s cyan, 0,255,255) pack into RGB565 with 2 of 3 channels
 // already at their max value, leaving only one channel any room to move - a
 // low peak left those effectively invisible, so this needs to be high enough
 // that even a single-channel nudge reads as a clear flash rather than a
-// rounding error.
+// rounding error. Safe now that SHIMMER_STAGGER_MS above guarantees only one
+// character reaches it at once.
 const float SHIMMER_PEAK = 0.9f;
 
 // ---- Card suit bitmaps (8x8, 1 bit per pixel, MSB first) ----
@@ -942,9 +953,13 @@ uint16_t scaleColor565(uint16_t color, float factor)
   return (r << 11) | (g << 5) | b;
 }
 
-// One sprite in a "rise" celebration's group - see stepRiseCelebration()
-// below. A solo performer (Brain, Q*bert, Joust) is just a 1-element group.
-struct RisingSprite { const uint16_t *sprite; uint8_t w; uint8_t h; };
+// One member of a "rise" celebration's group - see stepRiseCelebration()
+// below. `frames` is a real walk cycle for the Family and Grunts (each leg
+// position cropped from its own ROM sheet frame, everything above the legs
+// identical) cycled at WALK_FRAME_MS; a solo non-walker (Brain, Q*bert,
+// Joust) is just a 1-element group with a 1-element `frames`.
+struct RisingSprite { const uint16_t *const *frames; uint8_t frameCount; uint8_t w; uint8_t h; };
+const uint16_t WALK_FRAME_MS = 150; // walk-cycle rate shared by every rising sprite with more than one frame
 
 // Every row of the source maps to a moving on-screen row (unlike a fixed
 // scrolling window into a taller source), so the sprite is simply invisible
@@ -998,12 +1013,14 @@ void stepRiseCelebration(unsigned long elapsed, const RisingSprite *members, uin
     // the group is simply invisible at both ends, same as every horizontal
     // celebration starting/ending off-screen.
     int16_t y = MATRIX_HEIGHT - (int16_t)(progress * (MATRIX_HEIGHT + maxH));
+    unsigned long riseElapsed = elapsed - textExitMs;
     int16_t cx = groupX;
     for (uint8_t i = 0; i < count; i++)
     {
       const RisingSprite &m = members[i];
       int16_t memberY = y + (maxH - m.h); // feet-aligned: a shorter member is drawn that much lower
-      drawRisingSprite(cx, memberY, m.sprite, m.w, m.h);
+      uint8_t frameIdx = (uint8_t)((riseElapsed / WALK_FRAME_MS) % m.frameCount);
+      drawRisingSprite(cx, memberY, m.frames[frameIdx], m.w, m.h);
       cx += m.w + gap;
     }
   }
@@ -1493,7 +1510,8 @@ bool stepCelebrationDigdug(unsigned long elapsed)
 
 // Robotron: the Brain enemy rises bottom-to-top through the matrix - see
 // stepRiseCelebration() above.
-const RisingSprite brainMembers[1] = { { brainSprite, BRAIN_WIDTH, BRAIN_HEIGHT } };
+const uint16_t *const brainFrames[1] = { brainSprite };
+const RisingSprite brainMembers[1] = { { brainFrames, 1, BRAIN_WIDTH, BRAIN_HEIGHT } };
 const int16_t BRAIN_GROUP_X = (MATRIX_WIDTH - BRAIN_WIDTH) / 2;
 const uint16_t ROBOTRON_TEXT_EXIT_MS = 450;
 const uint16_t ROBOTRON_RISE_MS = (MATRIX_HEIGHT + BRAIN_HEIGHT) * 100; // ~100ms/px, same rate as the Family/Grunts rise
@@ -1506,61 +1524,135 @@ bool stepCelebrationRobotron(unsigned long elapsed)
 }
 
 // Robotron Family: Mommy, Daddy and Mikey - the family unit the whole game
-// is about rescuing. No clean ROM sprite sheet reference was available for
-// these three the way there was for the Brain above, so instead these are
-// read pixel-for-pixel off a photo of a fan-made 3D-printed voxel replica of
-// the real arcade sprites (each printed cube = one sprite pixel, so the grid
-// and per-pixel colors below are a direct transcription of that photo, not
-// invented). Every other celebration crosses left-to-right; this one leans
-// into being taller than it is wide by moving vertically instead - the old
-// blind text scrolls up and off, the family rises bottom-to-top through the
-// matrix as a group (feet aligned on one baseline - Mikey is shorter, so he
-// hangs from the same line his parents' feet do rather than lining up at the
+// is about rescuing. Cropped pixel-for-pixel from the actual arcade ROM
+// sprite sheet ("Human Family" on The Spriters Resource,
+// spriters-resource.com/arcade/robotron2084/asset/173042), at each
+// character's own native size - like the Grunt below, this supersedes an
+// earlier hand-transcription from a fan-made 3D-printed voxel photo.
+// Checking the two against each other was worthwhile: Mikey's photo-derived
+// shape turned out pixel-identical to the ROM crop, but Mommy's silhouette
+// and Daddy's width were both off, and Daddy's briefcase - present in every
+// single frame of his ROM animation - had been mistaken for unrelated
+// background clutter and dropped entirely from the photo version. Colors
+// below are also now the exact ROM values rather than photo-under-indoor-
+// lighting estimates. Each character gets a real 3-frame walk cycle too -
+// the sheet lays out three near-identical poses per character differing
+// only below the waist (everything from the head down to the hips is
+// pixel-identical across all three; only legs/feet move), which is exactly
+// a stand + two alternating strides, so frame0/1/2 below are that cycle
+// rather than three redundant crops. Every other celebration crosses
+// left-to-right; this one leans into being taller than it is wide by moving
+// vertically instead - the old blind text scrolls up and off, the family
+// rises bottom-to-top through the matrix as a group, walking in place as
+// they go (feet aligned on one baseline - Mikey is shorter, so he hangs
+// from the same line his parents' feet do rather than lining up at the
 // head), then the new blind text fades in in place rather than dragging in
 // from an edge.
 const uint16_t FAM_YELLOW = 0xFFE0;
-const uint16_t FAM_ORANGE = 0xFC60;
-const uint16_t FAM_PINK   = 0xFB56;
+const uint16_t FAM_ORANGE = 0xFA20;
+const uint16_t FAM_PINK   = 0xF81F;
 const uint16_t FAM_GREEN  = 0x07E0;
 const uint16_t FAM_WHITE  = 0xFFFF;
 const uint16_t FAM_RED    = 0xF800;
-const uint16_t FAM_BLUE   = 0x1258;
+const uint16_t FAM_BLUE   = 0x001F;
+const uint16_t FAM_GRAY   = 0x9CD5; // Daddy's briefcase/collar accent only
 #define F_ 0x0000 // transparent - background is already black
 
-const uint8_t MOMMY_W = 6, MOMMY_H = 12;
-const uint16_t PROGMEM mommySprite[MOMMY_W * MOMMY_H] = {
-  F_,         F_,         FAM_YELLOW, FAM_YELLOW, FAM_YELLOW, F_,
-  F_,         FAM_YELLOW, FAM_ORANGE, FAM_ORANGE, FAM_ORANGE, FAM_YELLOW,
-  F_,         FAM_YELLOW, FAM_GREEN,  FAM_ORANGE, FAM_GREEN,  FAM_YELLOW,
-  FAM_YELLOW, FAM_YELLOW, FAM_ORANGE, FAM_ORANGE, FAM_YELLOW, FAM_YELLOW,
-  FAM_PINK,   FAM_PINK,   FAM_PINK,   FAM_PINK,   FAM_PINK,   FAM_PINK,
-  FAM_ORANGE, F_,         FAM_PINK,   FAM_PINK,   F_,         FAM_ORANGE,
-  FAM_WHITE,  FAM_PINK,   FAM_PINK,   FAM_PINK,   FAM_PINK,   FAM_WHITE,
-  FAM_GREEN,  FAM_PINK,   FAM_PINK,   FAM_PINK,   FAM_PINK,   FAM_PINK,
-  F_,         F_,         FAM_WHITE,  F_,         FAM_WHITE,  F_,
-  F_,         F_,         FAM_WHITE,  F_,         FAM_WHITE,  F_,
-  F_,         FAM_PINK,   FAM_PINK,   F_,         FAM_WHITE,  F_,
-  F_,         F_,         F_,         FAM_PINK,   FAM_PINK,   F_,
+const uint8_t MOMMY_W = 7, MOMMY_H = 13;
+const uint16_t PROGMEM mommyFrame0[MOMMY_W * MOMMY_H] = {
+  F_,         F_,         FAM_YELLOW, FAM_YELLOW, FAM_YELLOW, F_,         F_,
+  F_,         FAM_YELLOW, FAM_ORANGE, FAM_ORANGE, FAM_ORANGE, FAM_YELLOW, F_,
+  F_,         FAM_YELLOW, FAM_GREEN,  FAM_ORANGE, FAM_GREEN,  FAM_YELLOW, F_,
+  FAM_YELLOW, FAM_YELLOW, FAM_ORANGE, FAM_ORANGE, FAM_ORANGE, FAM_YELLOW, FAM_YELLOW,
+  FAM_PINK,   FAM_PINK,   FAM_PINK,   FAM_PINK,   FAM_PINK,   FAM_PINK,   FAM_PINK,
+  FAM_ORANGE, F_,         FAM_PINK,   FAM_PINK,   FAM_PINK,   F_,         FAM_ORANGE,
+  FAM_ORANGE, F_,         F_,         FAM_PINK,   F_,         F_,         FAM_ORANGE,
+  FAM_WHITE,  F_,         FAM_PINK,   FAM_PINK,   FAM_PINK,   F_,         FAM_WHITE,
+  FAM_GREEN,  FAM_PINK,   FAM_PINK,   FAM_PINK,   FAM_PINK,   FAM_PINK,   F_,
+  FAM_GREEN,  F_,         FAM_WHITE,  F_,         FAM_WHITE,  F_,         F_,
+  F_,         F_,         FAM_WHITE,  F_,         FAM_WHITE,  F_,         F_,
+  F_,         F_,         FAM_WHITE,  F_,         FAM_WHITE,  F_,         F_,
+  F_,         FAM_PINK,   FAM_PINK,   F_,         FAM_PINK,   FAM_PINK,   F_,
 };
-
-const uint8_t DADDY_W = 6, DADDY_H = 12;
-const uint16_t PROGMEM daddySprite[DADDY_W * DADDY_H] = {
-  F_,         FAM_YELLOW, FAM_YELLOW, FAM_ORANGE, F_,         F_,
-  F_,         FAM_YELLOW, FAM_ORANGE, FAM_WHITE,  F_,         F_,
-  F_,         FAM_YELLOW, FAM_ORANGE, FAM_ORANGE, F_,         F_,
-  F_,         FAM_BLUE,   FAM_BLUE,   FAM_BLUE,   F_,         F_,
-  FAM_BLUE,   FAM_BLUE,   FAM_BLUE,   FAM_BLUE,   F_,         F_,
-  FAM_BLUE,   FAM_BLUE,   FAM_BLUE,   FAM_BLUE,   F_,         F_,
-  FAM_BLUE,   FAM_BLUE,   FAM_BLUE,   FAM_BLUE,   F_,         F_,
-  FAM_ORANGE, FAM_BLUE,   FAM_BLUE,   FAM_BLUE,   FAM_ORANGE, F_,
-  F_,         FAM_BLUE,   FAM_BLUE,   FAM_BLUE,   F_,         F_,
-  F_,         FAM_BLUE,   F_,         F_,         FAM_BLUE,   F_,
-  F_,         FAM_BLUE,   F_,         F_,         FAM_BLUE,   F_,
-  F_,         FAM_ORANGE, FAM_ORANGE, F_,         FAM_ORANGE, FAM_ORANGE,
+const uint16_t PROGMEM mommyFrame1[MOMMY_W * MOMMY_H] = {
+  F_,         F_,         FAM_YELLOW, FAM_YELLOW, FAM_YELLOW, F_,         F_,
+  F_,         FAM_YELLOW, FAM_ORANGE, FAM_ORANGE, FAM_ORANGE, FAM_YELLOW, F_,
+  F_,         FAM_YELLOW, FAM_GREEN,  FAM_ORANGE, FAM_GREEN,  FAM_YELLOW, F_,
+  FAM_YELLOW, FAM_YELLOW, FAM_ORANGE, FAM_ORANGE, FAM_ORANGE, FAM_YELLOW, FAM_YELLOW,
+  FAM_PINK,   FAM_PINK,   FAM_PINK,   FAM_PINK,   FAM_PINK,   FAM_PINK,   FAM_PINK,
+  FAM_ORANGE, F_,         FAM_PINK,   FAM_PINK,   FAM_PINK,   F_,         FAM_ORANGE,
+  FAM_WHITE,  F_,         F_,         FAM_PINK,   F_,         F_,         FAM_ORANGE,
+  FAM_GREEN,  F_,         FAM_PINK,   FAM_PINK,   FAM_PINK,   F_,         FAM_WHITE,
+  FAM_GREEN,  FAM_PINK,   FAM_PINK,   FAM_PINK,   FAM_PINK,   FAM_PINK,   F_,
+  F_,         F_,         FAM_WHITE,  F_,         FAM_WHITE,  F_,         F_,
+  F_,         F_,         FAM_WHITE,  F_,         FAM_WHITE,  F_,         F_,
+  F_,         F_,         FAM_WHITE,  F_,         FAM_PINK,   FAM_PINK,   F_,
+  F_,         F_,         FAM_PINK,   F_,         F_,         F_,         F_,
 };
+const uint16_t PROGMEM mommyFrame2[MOMMY_W * MOMMY_H] = {
+  F_,         F_,         FAM_YELLOW, FAM_YELLOW, FAM_YELLOW, F_,         F_,
+  F_,         FAM_YELLOW, FAM_ORANGE, FAM_ORANGE, FAM_ORANGE, FAM_YELLOW, F_,
+  F_,         FAM_YELLOW, FAM_GREEN,  FAM_ORANGE, FAM_GREEN,  FAM_YELLOW, F_,
+  FAM_YELLOW, FAM_YELLOW, FAM_ORANGE, FAM_ORANGE, FAM_ORANGE, FAM_YELLOW, FAM_YELLOW,
+  FAM_PINK,   FAM_PINK,   FAM_PINK,   FAM_PINK,   FAM_PINK,   FAM_PINK,   FAM_PINK,
+  FAM_ORANGE, F_,         FAM_PINK,   FAM_PINK,   FAM_PINK,   F_,         FAM_ORANGE,
+  FAM_ORANGE, F_,         F_,         FAM_PINK,   F_,         F_,         FAM_WHITE,
+  FAM_WHITE,  F_,         FAM_PINK,   FAM_PINK,   FAM_PINK,   F_,         F_,
+  FAM_GREEN,  FAM_PINK,   FAM_PINK,   FAM_PINK,   FAM_PINK,   FAM_PINK,   F_,
+  FAM_GREEN,  F_,         FAM_WHITE,  F_,         FAM_WHITE,  F_,         F_,
+  F_,         F_,         FAM_WHITE,  F_,         FAM_WHITE,  F_,         F_,
+  F_,         FAM_PINK,   FAM_PINK,   F_,         FAM_WHITE,  F_,         F_,
+  F_,         F_,         F_,         F_,         FAM_PINK,   F_,         F_,
+};
+const uint16_t *const mommyFrames[3] = { mommyFrame0, mommyFrame1, mommyFrame2 };
 
-const uint8_t MIKEY_W = 5, MIKEY_H = 10;
-const uint16_t PROGMEM mikeySprite[MIKEY_W * MIKEY_H] = {
+const uint8_t DADDY_W = 8, DADDY_H = 12;
+const uint16_t PROGMEM daddyFrame0[DADDY_W * DADDY_H] = {
+  F_,         F_,         FAM_ORANGE, FAM_ORANGE, FAM_ORANGE, F_,         F_,         F_,
+  F_,         F_,         FAM_WHITE,  FAM_ORANGE, FAM_WHITE,  F_,         F_,         F_,
+  F_,         F_,         FAM_ORANGE, FAM_ORANGE, FAM_ORANGE, F_,         F_,         F_,
+  FAM_BLUE,   FAM_BLUE,   FAM_GRAY,   FAM_RED,    FAM_GRAY,   FAM_BLUE,   FAM_BLUE,   F_,
+  FAM_BLUE,   FAM_BLUE,   FAM_BLUE,   FAM_RED,    FAM_BLUE,   FAM_BLUE,   FAM_BLUE,   F_,
+  FAM_BLUE,   F_,         FAM_BLUE,   FAM_RED,    FAM_BLUE,   F_,         FAM_BLUE,   F_,
+  FAM_BLUE,   F_,         FAM_BLUE,   FAM_RED,    FAM_BLUE,   F_,         FAM_BLUE,   F_,
+  FAM_ORANGE, F_,         FAM_BLUE,   FAM_BLUE,   FAM_BLUE,   F_,         FAM_ORANGE, F_,
+  F_,         F_,         FAM_BLUE,   F_,         FAM_BLUE,   F_,         FAM_GRAY,   FAM_GRAY,
+  F_,         F_,         FAM_BLUE,   F_,         FAM_BLUE,   F_,         FAM_GRAY,   FAM_GRAY,
+  F_,         F_,         FAM_BLUE,   F_,         FAM_BLUE,   F_,         FAM_GRAY,   FAM_GRAY,
+  F_,         FAM_ORANGE, FAM_ORANGE, F_,         FAM_ORANGE, FAM_ORANGE, F_,         F_,
+};
+const uint16_t PROGMEM daddyFrame1[DADDY_W * DADDY_H] = {
+  F_,         F_,         FAM_ORANGE, FAM_ORANGE, FAM_ORANGE, F_,         F_,         F_,
+  F_,         F_,         FAM_WHITE,  FAM_ORANGE, FAM_WHITE,  F_,         F_,         F_,
+  F_,         F_,         FAM_ORANGE, FAM_ORANGE, FAM_ORANGE, F_,         F_,         F_,
+  FAM_BLUE,   FAM_BLUE,   FAM_GRAY,   FAM_RED,    FAM_GRAY,   FAM_BLUE,   FAM_BLUE,   F_,
+  FAM_BLUE,   FAM_BLUE,   FAM_BLUE,   FAM_RED,    FAM_BLUE,   FAM_BLUE,   FAM_BLUE,   F_,
+  FAM_BLUE,   F_,         FAM_BLUE,   FAM_RED,    FAM_BLUE,   F_,         FAM_BLUE,   F_,
+  FAM_ORANGE, F_,         FAM_BLUE,   FAM_RED,    FAM_BLUE,   F_,         FAM_BLUE,   F_,
+  F_,         F_,         FAM_BLUE,   FAM_BLUE,   FAM_BLUE,   F_,         FAM_ORANGE, F_,
+  F_,         F_,         FAM_BLUE,   F_,         FAM_BLUE,   F_,         FAM_GRAY,   FAM_GRAY,
+  F_,         F_,         FAM_BLUE,   F_,         FAM_BLUE,   F_,         FAM_GRAY,   FAM_GRAY,
+  F_,         F_,         FAM_BLUE,   F_,         FAM_ORANGE, FAM_ORANGE, FAM_GRAY,   FAM_GRAY,
+  F_,         F_,         FAM_ORANGE, F_,         F_,         F_,         F_,         F_,
+};
+const uint16_t PROGMEM daddyFrame2[DADDY_W * DADDY_H] = {
+  F_,         F_,         FAM_ORANGE, FAM_ORANGE, FAM_ORANGE, F_,         F_,         F_,
+  F_,         F_,         FAM_WHITE,  FAM_ORANGE, FAM_WHITE,  F_,         F_,         F_,
+  F_,         F_,         FAM_ORANGE, FAM_ORANGE, FAM_ORANGE, F_,         F_,         F_,
+  FAM_BLUE,   FAM_BLUE,   FAM_GRAY,   FAM_RED,    FAM_GRAY,   FAM_BLUE,   FAM_BLUE,   F_,
+  FAM_BLUE,   FAM_BLUE,   FAM_BLUE,   FAM_RED,    FAM_BLUE,   FAM_BLUE,   FAM_BLUE,   F_,
+  FAM_BLUE,   F_,         FAM_BLUE,   FAM_RED,    FAM_BLUE,   F_,         FAM_BLUE,   F_,
+  FAM_BLUE,   F_,         FAM_BLUE,   FAM_RED,    FAM_BLUE,   F_,         FAM_ORANGE, F_,
+  FAM_ORANGE, F_,         FAM_BLUE,   FAM_BLUE,   FAM_BLUE,   F_,         FAM_GRAY,   FAM_GRAY,
+  F_,         F_,         FAM_BLUE,   F_,         FAM_BLUE,   F_,         FAM_GRAY,   FAM_GRAY,
+  F_,         F_,         FAM_BLUE,   F_,         FAM_BLUE,   F_,         F_,         F_,
+  F_,         FAM_ORANGE, FAM_ORANGE, F_,         FAM_BLUE,   F_,         F_,         F_,
+  F_,         F_,         F_,         F_,         FAM_ORANGE, F_,         F_,         F_,
+};
+const uint16_t *const daddyFrames[3] = { daddyFrame0, daddyFrame1, daddyFrame2 };
+
+const uint8_t MIKEY_W = 5, MIKEY_H = 10; // photo-derived shape confirmed pixel-identical to the ROM crop - unchanged
+const uint16_t PROGMEM mikeyFrame0[MIKEY_W * MIKEY_H] = {
   F_,        FAM_ORANGE, FAM_ORANGE, FAM_ORANGE, F_,
   F_,        FAM_WHITE,  FAM_ORANGE, FAM_WHITE,  F_,
   F_,        FAM_ORANGE, FAM_WHITE,  FAM_ORANGE, F_,
@@ -1572,16 +1664,41 @@ const uint16_t PROGMEM mikeySprite[MIKEY_W * MIKEY_H] = {
   F_,        FAM_RED,    F_,         FAM_RED,    F_,
   FAM_WHITE, FAM_WHITE,  F_,         FAM_WHITE,  FAM_WHITE,
 };
+const uint16_t PROGMEM mikeyFrame1[MIKEY_W * MIKEY_H] = {
+  F_,        FAM_ORANGE, FAM_ORANGE, FAM_ORANGE, F_,
+  F_,        FAM_WHITE,  FAM_ORANGE, FAM_WHITE,  F_,
+  F_,        FAM_ORANGE, FAM_WHITE,  FAM_ORANGE, F_,
+  F_,        F_,         FAM_ORANGE, F_,         F_,
+  FAM_WHITE, FAM_RED,    FAM_RED,    FAM_RED,    FAM_RED,
+  FAM_WHITE, FAM_RED,    FAM_RED,    FAM_RED,    FAM_WHITE,
+  F_,        FAM_RED,    FAM_RED,    FAM_RED,    FAM_WHITE,
+  F_,        FAM_RED,    F_,         FAM_RED,    F_,
+  F_,        FAM_RED,    F_,         FAM_WHITE,  FAM_WHITE,
+  F_,        FAM_RED,    F_,         F_,         F_,
+};
+const uint16_t PROGMEM mikeyFrame2[MIKEY_W * MIKEY_H] = {
+  F_,        FAM_ORANGE, FAM_ORANGE, FAM_ORANGE, F_,
+  F_,        FAM_WHITE,  FAM_ORANGE, FAM_WHITE,  F_,
+  F_,        FAM_ORANGE, FAM_WHITE,  FAM_ORANGE, F_,
+  F_,        F_,         FAM_ORANGE, F_,         F_,
+  FAM_RED,   FAM_RED,    FAM_RED,    FAM_RED,    FAM_WHITE,
+  FAM_WHITE, FAM_RED,    FAM_RED,    FAM_RED,    FAM_WHITE,
+  FAM_WHITE, FAM_RED,    FAM_RED,    FAM_RED,    F_,
+  F_,        FAM_RED,    F_,         FAM_RED,    F_,
+  FAM_WHITE, FAM_WHITE,  F_,         FAM_RED,    F_,
+  F_,        F_,         F_,         FAM_RED,    F_,
+};
+const uint16_t *const mikeyFrames[3] = { mikeyFrame0, mikeyFrame1, mikeyFrame2 };
 #undef F_
 
 const uint8_t FAMILY_COUNT = 3;
 const RisingSprite familyMembers[FAMILY_COUNT] = {
-  { mommySprite, MOMMY_W, MOMMY_H },
-  { daddySprite, DADDY_W, DADDY_H },
-  { mikeySprite, MIKEY_W, MIKEY_H },
+  { mommyFrames, 3, MOMMY_W, MOMMY_H },
+  { daddyFrames, 3, DADDY_W, DADDY_H },
+  { mikeyFrames, 3, MIKEY_W, MIKEY_H },
 };
 const uint8_t FAMILY_GAP = 2;
-const int16_t FAMILY_GROUP_WIDTH = MOMMY_W + FAMILY_GAP + DADDY_W + FAMILY_GAP + MIKEY_W; // 21 of the matrix's 40
+const int16_t FAMILY_GROUP_WIDTH = MOMMY_W + FAMILY_GAP + DADDY_W + FAMILY_GAP + MIKEY_W; // 24 of the matrix's 40
 const int16_t FAMILY_GROUP_X = (MATRIX_WIDTH - FAMILY_GROUP_WIDTH) / 2;
 const uint16_t FAMILY_TEXT_EXIT_MS = 450;
 const uint16_t FAMILY_RISE_MS = 2000; // longer than the crossing celebrations - these sprites are taller and have farther to travel
@@ -1616,7 +1733,8 @@ const uint16_t PROGMEM qbertSprite[] = {
   0x0000, 0x0000, 0x0000, 0xe884, 0xeaa0, 0xfba0, 0xfba0, 0x0000, 0x0000, 0xe884, 0xeaa0, 0xfba0, 0x0000, 0x0000, 0x0000,
 };
 
-const RisingSprite qbertMembers[1] = { { qbertSprite, QBERT_WIDTH, QBERT_HEIGHT } };
+const uint16_t *const qbertFrames[1] = { qbertSprite };
+const RisingSprite qbertMembers[1] = { { qbertFrames, 1, QBERT_WIDTH, QBERT_HEIGHT } };
 const int16_t QBERT_GROUP_X = (MATRIX_WIDTH - QBERT_WIDTH) / 2;
 const uint16_t QBERT_TEXT_EXIT_MS = 450;
 const uint16_t QBERT_RISE_MS = (MATRIX_HEIGHT + QBERT_HEIGHT) * 100;
@@ -1659,7 +1777,8 @@ const uint16_t PROGMEM joustSprite[] = {
   0x0001, 0x0001, 0x0001, 0x0001, 0x0001, 0x0001, 0x9a40, 0x0001, 0x9a40, 0x9a40, 0x0001, 0x0001, 0x0001, 0x0001, 0x0001, 0x0001, 0x0001, 0x0001,
 };
 
-const RisingSprite joustMembers[1] = { { joustSprite, JOUST_WIDTH, JOUST_HEIGHT } };
+const uint16_t *const joustFrames[1] = { joustSprite };
+const RisingSprite joustMembers[1] = { { joustFrames, 1, JOUST_WIDTH, JOUST_HEIGHT } };
 const int16_t JOUST_GROUP_X = (MATRIX_WIDTH - JOUST_WIDTH) / 2;
 const uint16_t JOUST_TEXT_EXIT_MS = 450;
 const uint16_t JOUST_RISE_MS = (MATRIX_HEIGHT + JOUST_HEIGHT) * 100;
@@ -1671,38 +1790,76 @@ bool stepCelebrationJoust(unsigned long elapsed)
   return false;
 }
 
-// Grunts: three identical basic Robotron enemies, read pixel-for-pixel off
-// the same fan-made 3D-printed voxel photo series as the Human Family above
-// (a separate photo of three Grunts) - same transcription approach, just a
-// single repeated figure rather than three different ones. Reuses the same
-// stepRiseCelebration() as the Family, Brain, Q*bert and Joust. Kept as its
-// own celebration rather than folded into the Family scene since the Grunts
-// chasing the family they're meant to catch would need its own timing pass
-// to read as a "just missed them" beat rather than a coincidence.
-const uint16_t GRUNT_GREEN  = 0x260D;
-const uint16_t GRUNT_PURPLE = 0x8A73;
+// Grunts: three identical basic Robotron enemies. Cropped pixel-for-pixel
+// from the actual arcade ROM sprite sheet ("Robotrons" on The Spriters
+// Resource, spriters-resource.com/arcade/robotron2084/asset/173041) at its
+// native 9x12 size - a real ROM crop like the Brain/Q*bert/Joust above,
+// superseding the earlier hand-transcription from a fan-made 3D-printed
+// voxel photo (which got the gestalt right but not every pixel; this is the
+// ground truth it was approximating). GRUNT_PURPLE reuses the same 0x991f
+// the Brain sprite above already uses for its own purple accents - both
+// crops landed on the same packed value for what's the same in-game color.
+// Reuses the same stepRiseCelebration() as the Family, Brain, Q*bert and
+// Joust. Kept as its own celebration rather than folded into the Family
+// scene since the Grunts chasing the family they're meant to catch would
+// need its own timing pass to read as a "just missed them" beat rather than
+// a coincidence.
+// Real 3-frame walk cycle, same idea as the Family above: the sheet's three
+// side-by-side Grunts are pixel-identical above the waist and only differ in
+// the legs/feet, i.e. a stand + two alternating strides.
+const uint16_t GRUNT_GREEN  = 0x07E0;
+const uint16_t GRUNT_PURPLE = 0x991F;
 #define F_ 0x0000
 
 const uint8_t GRUNT_W = 9, GRUNT_H = 12;
-const uint16_t PROGMEM gruntSprite[GRUNT_W * GRUNT_H] = {
-  F_,       F_,       F_,         FAM_RED,    FAM_RED,    FAM_RED,    F_,         F_,       F_,
-  GRUNT_GREEN, GRUNT_GREEN, GRUNT_GREEN, GRUNT_GREEN, GRUNT_GREEN, GRUNT_GREEN, GRUNT_GREEN, GRUNT_GREEN, GRUNT_GREEN,
-  GRUNT_PURPLE,GRUNT_PURPLE,GRUNT_PURPLE,GRUNT_PURPLE,GRUNT_PURPLE,GRUNT_PURPLE,GRUNT_PURPLE,GRUNT_PURPLE,GRUNT_PURPLE,
-  F_,       F_,       F_,         FAM_RED,    FAM_RED,    FAM_RED,    F_,         F_,       F_,
-  FAM_RED,  FAM_RED,  FAM_WHITE,  FAM_RED,    FAM_RED,    FAM_RED,    FAM_WHITE,  FAM_RED,  FAM_RED,
-  FAM_YELLOW,FAM_RED, FAM_WHITE,  FAM_WHITE,  FAM_WHITE,  FAM_WHITE,  FAM_WHITE,  FAM_RED,  FAM_YELLOW,
-  FAM_YELLOW,FAM_RED, FAM_RED,    FAM_WHITE,  FAM_WHITE,  FAM_WHITE,  FAM_RED,    FAM_RED,  FAM_YELLOW,
-  FAM_YELLOW,FAM_RED, FAM_RED,    FAM_RED,    FAM_RED,    FAM_RED,    FAM_RED,    FAM_RED,  FAM_YELLOW,
-  F_,       F_,       FAM_RED,    FAM_RED,    FAM_RED,    FAM_RED,    FAM_RED,    F_,       F_,
-  F_,       F_,       FAM_RED,    FAM_RED,    F_,         FAM_RED,    FAM_RED,    F_,       F_,
-  F_,       F_,       FAM_RED,    FAM_RED,    F_,         FAM_RED,    FAM_RED,    F_,       F_,
-  F_,       FAM_YELLOW,FAM_YELLOW,FAM_YELLOW, F_,         FAM_YELLOW, FAM_YELLOW, FAM_YELLOW,F_,
+const uint16_t PROGMEM gruntFrame0[GRUNT_W * GRUNT_H] = {
+  F_,        F_,        F_,        FAM_RED,   FAM_RED,   FAM_RED,   F_,        F_,        F_,
+  F_,        F_,        GRUNT_GREEN,GRUNT_GREEN,GRUNT_GREEN,GRUNT_GREEN,GRUNT_GREEN,F_,     F_,
+  F_,        F_,        GRUNT_PURPLE,GRUNT_PURPLE,GRUNT_PURPLE,GRUNT_PURPLE,GRUNT_PURPLE,F_,F_,
+  F_,        F_,        F_,        FAM_RED,   FAM_RED,   FAM_RED,   F_,        F_,        F_,
+  FAM_RED,   FAM_RED,   FAM_WHITE, FAM_RED,   FAM_RED,   FAM_RED,   FAM_WHITE, FAM_RED,   FAM_RED,
+  FAM_YELLOW,FAM_RED,   FAM_RED,   FAM_WHITE, FAM_WHITE, FAM_WHITE, FAM_RED,   FAM_RED,   FAM_YELLOW,
+  FAM_YELLOW,F_,        FAM_RED,   FAM_RED,   FAM_WHITE, FAM_RED,   FAM_RED,   F_,        FAM_YELLOW,
+  FAM_YELLOW,F_,        F_,        FAM_RED,   FAM_RED,   FAM_RED,   F_,        F_,        FAM_YELLOW,
+  F_,        F_,        F_,        FAM_RED,   FAM_RED,   FAM_RED,   F_,        F_,        F_,
+  F_,        F_,        FAM_RED,   FAM_RED,   F_,        FAM_RED,   FAM_RED,   F_,        F_,
+  F_,        F_,        FAM_RED,   FAM_RED,   F_,        FAM_RED,   FAM_RED,   F_,        F_,
+  F_,        FAM_YELLOW,FAM_YELLOW,FAM_YELLOW,F_,        FAM_YELLOW,FAM_YELLOW,FAM_YELLOW,F_,
 };
+const uint16_t PROGMEM gruntFrame1[GRUNT_W * GRUNT_H] = {
+  F_,        F_,        F_,        FAM_RED,   FAM_RED,   FAM_RED,   F_,        F_,        F_,
+  F_,        F_,        GRUNT_GREEN,GRUNT_GREEN,GRUNT_GREEN,GRUNT_GREEN,GRUNT_GREEN,F_,     F_,
+  F_,        F_,        GRUNT_PURPLE,GRUNT_PURPLE,GRUNT_PURPLE,GRUNT_PURPLE,GRUNT_PURPLE,F_,F_,
+  F_,        F_,        F_,        FAM_RED,   FAM_RED,   FAM_RED,   F_,        F_,        F_,
+  FAM_RED,   FAM_RED,   FAM_WHITE, FAM_RED,   FAM_RED,   FAM_RED,   FAM_WHITE, FAM_RED,   FAM_RED,
+  FAM_YELLOW,FAM_RED,   FAM_RED,   FAM_WHITE, FAM_WHITE, FAM_WHITE, FAM_RED,   FAM_RED,   FAM_YELLOW,
+  FAM_YELLOW,F_,        FAM_RED,   FAM_RED,   FAM_WHITE, FAM_RED,   FAM_RED,   F_,        FAM_YELLOW,
+  FAM_YELLOW,F_,        F_,        FAM_RED,   FAM_RED,   FAM_RED,   F_,        F_,        FAM_YELLOW,
+  F_,        F_,        FAM_RED,   FAM_RED,   FAM_RED,   FAM_RED,   F_,        F_,        F_,
+  F_,        F_,        FAM_RED,   FAM_RED,   F_,        FAM_RED,   FAM_RED,   F_,        F_,
+  FAM_YELLOW,FAM_YELLOW,FAM_YELLOW,F_,        F_,        FAM_RED,   FAM_RED,   F_,        F_,
+  F_,        F_,        F_,        F_,        F_,        FAM_RED,   FAM_RED,   F_,        F_,
+};
+const uint16_t PROGMEM gruntFrame2[GRUNT_W * GRUNT_H] = {
+  F_,        F_,        F_,        FAM_RED,   FAM_RED,   FAM_RED,   F_,        F_,        F_,
+  F_,        F_,        GRUNT_GREEN,GRUNT_GREEN,GRUNT_GREEN,GRUNT_GREEN,GRUNT_GREEN,F_,     F_,
+  F_,        F_,        GRUNT_PURPLE,GRUNT_PURPLE,GRUNT_PURPLE,GRUNT_PURPLE,GRUNT_PURPLE,F_,F_,
+  F_,        F_,        F_,        FAM_RED,   FAM_RED,   FAM_RED,   F_,        F_,        F_,
+  FAM_RED,   FAM_RED,   FAM_WHITE, FAM_RED,   FAM_RED,   FAM_RED,   FAM_WHITE, FAM_RED,   FAM_RED,
+  FAM_YELLOW,FAM_RED,   FAM_RED,   FAM_WHITE, FAM_WHITE, FAM_WHITE, FAM_RED,   FAM_RED,   FAM_YELLOW,
+  FAM_YELLOW,F_,        FAM_RED,   FAM_RED,   FAM_WHITE, FAM_RED,   FAM_RED,   F_,        FAM_YELLOW,
+  FAM_YELLOW,F_,        F_,        FAM_RED,   FAM_RED,   FAM_RED,   F_,        F_,        FAM_YELLOW,
+  F_,        F_,        F_,        F_,        FAM_RED,   FAM_RED,   FAM_RED,   F_,        F_,
+  F_,        F_,        FAM_RED,   FAM_RED,   F_,        FAM_RED,   FAM_RED,   F_,        F_,
+  F_,        F_,        FAM_RED,   FAM_RED,   F_,        FAM_YELLOW,FAM_YELLOW,FAM_YELLOW,F_,
+  F_,        F_,        FAM_RED,   FAM_RED,   F_,        F_,        F_,        F_,        F_,
+};
+const uint16_t *const gruntFrames[3] = { gruntFrame0, gruntFrame1, gruntFrame2 };
 #undef F_
 
 const uint8_t GRUNT_COUNT = 3;
 const RisingSprite gruntMembers[GRUNT_COUNT] = {
-  { gruntSprite, GRUNT_W, GRUNT_H }, { gruntSprite, GRUNT_W, GRUNT_H }, { gruntSprite, GRUNT_W, GRUNT_H },
+  { gruntFrames, 3, GRUNT_W, GRUNT_H }, { gruntFrames, 3, GRUNT_W, GRUNT_H }, { gruntFrames, 3, GRUNT_W, GRUNT_H },
 };
 const uint8_t GRUNT_GAP = 2;
 const int16_t GRUNT_GROUP_WIDTH = GRUNT_COUNT * GRUNT_W + (GRUNT_COUNT - 1) * GRUNT_GAP; // 31 of the matrix's 40

@@ -113,7 +113,13 @@
 // before it reaches this ADC pin, so the raw pin reading has to be scaled
 // back up by (442+160)/160 to recover the true battery voltage.
 #define VBAT_SENSE_PIN    17
+// USB/5V sense: reads HIGH while USB power is present (the board has no
+// dedicated charger-status pin, so "USB present" is the best "charging" signal).
+#define USB_SENSE_PIN     16
 const float VBAT_DIVIDER_RATIO = (442.0f + 160.0f) / 160.0f;
+// Per-board calibration: set to (multimeter volts / voltage shown on the pod)
+// measured at the battery terminals. 1.0 = uncalibrated.
+const float VBAT_CAL_SCALE = 1.0f;
 
 #define BUT_A             11
 #define BUT_B             10
@@ -2104,7 +2110,7 @@ void sendCmd(uint8_t cmd)
 // command: fades in, holds, fades out - nothing snaps on/off abruptly.
 // Blocking is fine here - it's a short, deliberate one-off, and whatever
 // loop() would normally show resumes right after.
-void showConfirmation(const char *text)
+void showConfirmation(const char *text, uint16_t colorOverride = 0)
 {
   int16_t w = strlen(text) * 6;
   int16_t x = (MATRIX_WIDTH - w) / 2;
@@ -2113,7 +2119,7 @@ void showConfirmation(const char *text)
   // pair, toned down for the same reason), and a solid word's worth of them
   // lit at once was showing up as scattered per-pixel color corruption even
   // with a proper power supply.
-  uint16_t color = matrix.Color(210, 210, 210);
+  uint16_t color = colorOverride ? colorOverride : matrix.Color(210, 210, 210);
 
   const uint16_t FADE_MS = 250;
   const uint16_t HOLD_MS = 900;
@@ -2155,18 +2161,23 @@ float readBatteryVoltage()
   for (uint8_t i = 0; i < SAMPLES; i++)
     sumMv += analogReadMilliVolts(VBAT_SENSE_PIN);
   float pinMv = (float)sumMv / SAMPLES;
-  return (pinMv * VBAT_DIVIDER_RATIO) / 1000.0f;
+  return (pinMv * VBAT_DIVIDER_RATIO * VBAT_CAL_SCALE) / 1000.0f;
 }
 
-// Rough rest-voltage -> remaining-charge curve for a 1S LiPo (not lab-accurate,
-// just enough to flag "won't make it through a 4-hour game" at a glance).
+// Typical 1S LiPo discharge curve (voltage under light load -> remaining
+// charge). Top end is deliberately generous: the charger terminates at 4.20V
+// but the ADC/divider tolerance and LED load sag mean a full pack reads ~4.10-
+// 4.15V here, so 4.15V+ counts as 100%. Bottom end is 3.30V = 0%: below that
+// the pack is effectively empty (the knee drops fast) and the protection
+// circuit / brownout is close.
 uint8_t batteryPercentFromVoltage(float v)
 {
   struct Point { float volts; uint8_t pct; };
   static const Point curve[] = {
-    {3.00f, 0}, {3.50f, 5}, {3.60f, 10}, {3.65f, 20}, {3.70f, 30},
-    {3.75f, 40}, {3.80f, 50}, {3.85f, 60}, {3.90f, 70}, {3.95f, 80},
-    {4.00f, 90}, {4.10f, 95}, {4.20f, 100},
+    {3.30f, 0},  {3.60f, 5},  {3.69f, 10}, {3.71f, 15}, {3.73f, 20},
+    {3.75f, 25}, {3.77f, 30}, {3.79f, 35}, {3.80f, 40}, {3.82f, 45},
+    {3.84f, 50}, {3.85f, 55}, {3.87f, 60}, {3.91f, 65}, {3.95f, 70},
+    {3.98f, 75}, {4.02f, 80}, {4.08f, 85}, {4.11f, 90}, {4.15f, 100},
   };
   const uint8_t N = sizeof(curve) / sizeof(curve[0]);
   if (v <= curve[0].volts) return 0;
@@ -2197,6 +2208,8 @@ void showBatteryStatus()
 
   showConfirmation(voltText);
   showConfirmation(pctText);
+  if (digitalRead(USB_SENSE_PIN) == HIGH)
+    showConfirmation("CHARGE", matrix.Color(255, 0, 0));
 }
 
 // ---------------------------------------------------------------------------
@@ -2448,6 +2461,7 @@ void setup(void)
   // it's incidental timing, not a deliberate settle time for this.
   delay(50);
 
+  pinMode(USB_SENSE_PIN, INPUT);
   pinMode(BUT_A, INPUT);
   pinMode(BUT_B, INPUT);
   pinMode(BUT_C, INPUT);

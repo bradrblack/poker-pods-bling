@@ -9,6 +9,7 @@ Adapted from [bradrblack/poker-pods](https://github.com/bradrblack/poker-pods) (
 - Receives `{small, big}` blind levels over ESP-NOW from the paired timer ([bradrblack/MAX72XX-LED-Poker-Blind-Timer](https://github.com/bradrblack/MAX72XX-LED-Poker-Blind-Timer), which owns the actual blind schedule).
 - Displays "small big" centered in a compact custom digit font, using K-notation (`1000` → `1K`, `2500` → `2.5K`) so most values fit on the 40px matrix without scrolling; falls back to a marquee scroll only if a value is genuinely too wide.
 - Blind changes animate rather than cut: every change plays a short classic-arcade-game celebration (setting `CELEBRATE_EVERY_CHANGE` to `false` restores the odometer roll for same-digit-count changes).
+- Sound through the BLING's onboard amp: a game-start announcement, a gong before each blind change, and effects for every celebration.
 - Every ~10 seconds, a brightness "shimmer" sweeps once across the displayed digits so the pod doesn't look inert between changes.
 - Idle (before the game starts): four breathing card suits, docked side by side.
 - Paused: a breathing amber "||", flanked by the suits.
@@ -37,6 +38,23 @@ Fifteen scenes, cycling in a fixed order. A full 100/200 → 10K/20K game has 15
 15. **Dig Dug** - tunnels through the dirt and pumps a Pooka until it pops
 
 Sprite sources: Pac-Man comes from the BLING_WAKA example. Space Invaders, the Family, Grunts, Brain, Q\*bert and Joust (NES version) are crops of the original games' sprites, mostly via [The Spriters Resource](https://www.spriters-resource.com/); the Family and Grunts include their real 3-frame walk cycles. The other scenes use small hand-plotted tributes. See the comments above each scene's sprite data in `src/poker_pod_bling.ino` for exact sourcing.
+
+## Sound
+
+Connect a small speaker to the BLING's LS1 connector. There's no volume control on the pod; the level is set by `SOUND_VOLUME` in `src/poker_pod_bling.ino`.
+
+- **Game start:** a recorded "Shuffle up and deal" plays as the first blinds arrive. A pod that joins at a later level stays quiet.
+- **Before each blind change:** a gong strikes three times while the old blinds stay up, and the celebration starts 3.6 seconds after the first strike.
+- **Celebrations:** each scene has its own effects, timed to the animation. They're original synthesized arcade-style sounds, not samples from the games.
+
+Pausing or resetting the timer cuts off whatever is playing.
+
+The clips are compiled into the firmware from `include/sounds.h`, which is generated. To change them, edit `tools/sfx_synth.py` (needs Python 3 and NumPy) or replace `tools/audio/shuffle_up_and_deal.wav` (16 kHz, 16-bit mono), then run:
+
+```sh
+python3 tools/sfx_synth.py                  # regenerate include/sounds.h
+python3 tools/sfx_synth.py --preview DIR    # also write .wav files to listen to
+```
 
 ## Hardware
 
@@ -79,7 +97,7 @@ This targets `poker-bling.local` via mDNS and never touches ESP-NOW, so it can't
 
 ### Local test-cycle mode
 
-Hold Button B (Advance) for about a second to toggle local test-cycle mode (flashes "TEST"). While it's on, WiFi/ESP-NOW keeps running in the background as normal, but real broadcasts from the timer are ignored - each short press of Button B instead steps through the real 100/200 → 10K/20K blind schedule locally, so you can review the roll and celebration animations without a live timer. Hold Button B again to leave test mode (flashes "LIVE") and resume showing the timer's real state.
+Hold Button B (Advance) for about a second to toggle local test-cycle mode (flashes "TEST"). While it's on, WiFi/ESP-NOW keeps running in the background as normal, but real broadcasts from the timer are ignored - the pod instead steps through the 100/200 → 10K/20K blind schedule locally, so you can review the animations and sounds without a live timer. It moves to the next level 5 seconds after each animation finishes; a short press of Button B skips ahead right away. The schedule ends with two extra 10K/20K levels, which play a random scene, then starts over. Hold Button B again to leave test mode (flashes "LIVE") and resume showing the timer's real state.
 
 ## Related repos
 

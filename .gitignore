@@ -1,2 +1,4 @@
 .pio/
 include/secrets.h
+__pycache__/
+*.bak

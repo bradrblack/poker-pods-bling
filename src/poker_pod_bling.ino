@@ -97,7 +97,9 @@
  * change (not the first level of a game), the old value stays up while a
  * low gong strikes three times, then the scene starts ALERT_LEAD_MS (3.6 s)
  * later - to turn heads before it plays. A scene cut short by a
- * new change or a pause cuts its sound too.
+ * new change or a pause cuts its sound too. The first level of a game plays
+ * a recorded "Shuffle up and deal" announcement over the suits' exit; a pod
+ * that joins at a later level stays quiet.
  *
  * NOTE ON BOARD VARIANTS:
  * The standard/long BLING ships a 40x8 matrix (used below). If you're on a
@@ -346,7 +348,10 @@ const uint8_t glyph7Cols[]    = {1, 1, 1, 1, 127};
 const uint8_t glyph8Cols[]    = {127, 73, 73, 73, 127};
 const uint8_t glyph9Cols[]    = {79, 73, 73, 73, 127};
 const uint8_t glyphDotCols[]  = {64};
-const uint8_t glyphKCols[]    = {0, 127, 127, 28, 54, 99, 65};
+// K has no blank leading column (the timer's table has one): with it,
+// two-digit-K values like "20K 40K" came to 42px and fell back to the
+// marquee; without it every value up to "99K 99K" fits the 40px matrix.
+const uint8_t glyphKCols[]    = {127, 127, 28, 54, 99, 65};
 const uint8_t glyphPipeCols[] = {127};
 
 const FontGlyph digitGlyphs[10] = {
@@ -354,7 +359,7 @@ const FontGlyph digitGlyphs[10] = {
   {5, glyph5Cols}, {5, glyph6Cols}, {5, glyph7Cols}, {5, glyph8Cols}, {5, glyph9Cols},
 };
 const FontGlyph dotGlyph   = {1, glyphDotCols};
-const FontGlyph kGlyph     = {7, glyphKCols};
+const FontGlyph kGlyph     = {6, glyphKCols};
 const FontGlyph pipeGlyph  = {1, glyphPipeCols};
 const FontGlyph spaceGlyph = {1, nullptr}; // a gap - nothing to draw
 
@@ -547,6 +552,7 @@ void processBlindMessage(const msg &m)
     // The timer itself was just reset/restarted - forget the game ever
     // started and go back to the idle suits.
     Serial.println("Timer reset - back to idle");
+    stopAllSounds();
     gameStarted = false;
     // Forget what was shown, so a restarted game's first level always
     // leaves idle even if it matches the last value displayed.
@@ -574,6 +580,7 @@ void processBlindMessage(const msg &m)
       // so no change seen) would then cut straight to the new one. Land the
       // pending value now so the pre-pause text is what's current.
       finishCurrentTransition();
+      stopAllSounds(); // the game-start announcement can outlast its transition
       displayState = STATE_PAUSED;
       pauseAnimStart = millis();
     }
@@ -633,6 +640,15 @@ void processBlindMessage(const msg &m)
     rollFinalSmall = newSmall;
     rollFinalBig = newBig;
     beginIdleExit();
+    // Announce the start of the game - but not when this pod merely joined
+    // late (woke up or rebooted mid-game), where the first level it hears
+    // isn't the game's first. The timer's level counter starts at 0; without
+    // one, go by the schedule's opening amounts.
+    bool firstLevel = blindData.level == LEVEL_UNKNOWN
+                          ? blindData.small == 100 && blindData.big == 200
+                          : blindData.level == 0;
+    if (firstLevel)
+      playSound(SND_GAME_START);
   }
   else if (!changed)
   {

@@ -1,6 +1,6 @@
 # Poker Pods - BLING Edition
 
-Firmware for a "Poker Pod" running on the [Unexpected Maker BLING](https://github.com/UnexpectedMaker/bling) board (ESP32-S3 + 40x8 NeoPixel matrix). It receives poker tournament blind levels over ESP-NOW from a companion poker timer and displays them, with odometer-roll and classic-arcade-game celebration animations on blind changes, plus a couple of buttons to remote-control the timer.
+Firmware for a "Poker Pod" running on the [Unexpected Maker BLING](https://github.com/UnexpectedMaker/bling) board (ESP32-S3 + 40x8 NeoPixel matrix). It receives poker tournament blind levels over ESP-NOW from a companion poker timer and displays them, with a classic-arcade-game celebration animation on each blind change, plus a couple of buttons to remote-control the timer.
 
 Adapted from [bradrblack/poker-pods](https://github.com/bradrblack/poker-pods) (the original LilyGo T-Display S3 / TFT_eSPI pod) to run on the BLING's LED matrix instead of a TFT screen.
 
@@ -8,7 +8,7 @@ Adapted from [bradrblack/poker-pods](https://github.com/bradrblack/poker-pods) (
 
 - Receives `{small, big}` blind levels over ESP-NOW from the paired timer ([bradrblack/MAX72XX-LED-Poker-Blind-Timer](https://github.com/bradrblack/MAX72XX-LED-Poker-Blind-Timer), which owns the actual blind schedule).
 - Displays "small big" centered in a compact custom digit font, using K-notation (`1000` → `1K`, `2500` → `2.5K`) so most values fit on the 40px matrix without scrolling; falls back to a marquee scroll only if a value is genuinely too wide.
-- Blind changes animate rather than cut: same digit count rolls vertically like an odometer; a digit-count change (almost always a K-notation boundary) instead plays a short classic-arcade-game celebration.
+- Blind changes animate rather than cut: every change plays a short classic-arcade-game celebration (setting `CELEBRATE_EVERY_CHANGE` to `false` restores the odometer roll for same-digit-count changes).
 - Every ~10 seconds, a brightness "shimmer" sweeps once across the displayed digits so the pod doesn't look inert between changes.
 - Idle (before the game starts): four breathing card suits, docked side by side.
 - Paused: a breathing amber "||", flanked by the suits.
@@ -18,17 +18,25 @@ Adapted from [bradrblack/poker-pods](https://github.com/bradrblack/poker-pods) (
 
 ## Celebrations
 
-Seven scenes, cycling in a fixed order (each shows once in a typical full 100/200 → 10K/20K game, which triggers exactly 7 celebrations):
+Fifteen scenes, cycling in a fixed order. A full 100/200 → 10K/20K game has 15 blind changes, so each shows once; after the last one the rotation starts over.
 
-1. **Pac-Man** - ported from Unexpected Maker's own BLING_WAKA example
-2. **Space Invaders**
-3. **Robotron Family** - Mommy, Daddy (briefcase and all) and Mikey rise bottom-to-top, walking, cropped pixel-for-pixel from the real arcade ROM sprite sheet
-4. **Robotron: Brain** enemy
-5. **Q\*bert**
-6. **Joust**
-7. **Robotron: Grunts** - three enemies rising and walking, also a real ROM crop
+1. **Pac-Man** - ported from Unexpected Maker's own BLING_WAKA example, ghost and all
+2. **Robotron Family** - Mommy, Daddy (briefcase and all) and Mikey rise bottom-to-top, walking
+3. **Frogger** - a car zips past, then the frog hops across the road
+4. **Space Invaders** - the marching formation
+5. **Q\*bert** - rises bottom-to-top
+6. **Donkey Kong** - Jumpman runs along a girder with two barrels rolling after him
+7. **Galaga** - the fighter shoots a bee, which bursts
+8. **Robotron: Brain** - the enemy rises bottom-to-top
+9. **Snake** - slithers a serpentine path, growing as it eats three pellets
+10. **Joust** - the bird and knight rise bottom-to-top
+11. **Plumber** - a Mario-style hero grabs two coins and stomps a walking mushroom
+12. **Centipede** - crawls right-to-left, eating mushrooms in its path
+13. **Robotron: Grunts** - three enemies rising and walking
+14. **Pong** - a four-hit rally, then the right paddle misses
+15. **Dig Dug** - tunnels through the dirt and pumps a Pooka until it pops
 
-Pac-Man, Invaders, the Brain, Q\*bert and Joust are exact crops from [The Spriters Resource](https://www.spriters-resource.com/arcade/robotron2084/); the Family and Grunts are too, including their real 3-frame walk cycles (legs alternate, everything above the waist is identical across frames). See the comments above each celebration's sprite data in `src/poker_pod_bling.ino` for exact sourcing.
+Sprite sources: Pac-Man comes from the BLING_WAKA example. Space Invaders, the Family, Grunts, Brain, Q\*bert and Joust (NES version) are crops of the original games' sprites, mostly via [The Spriters Resource](https://www.spriters-resource.com/); the Family and Grunts include their real 3-frame walk cycles. The other scenes use small hand-plotted tributes. See the comments above each scene's sprite data in `src/poker_pod_bling.ino` for exact sourcing.
 
 ## Hardware
 

@@ -1,5 +1,9 @@
 # Poker Pods - BLING Edition
 
+[![A poker pod playing celebration scenes between blind levels](docs/media/demo.gif)](docs/media/demo.mp4)
+
+*Click the preview to watch the full video with sound (1:27).*
+
 Firmware for a "Poker Pod" running on the [Unexpected Maker BLING](https://github.com/UnexpectedMaker/bling) board (ESP32-S3 + 40x8 NeoPixel matrix). It receives poker tournament blind levels over ESP-NOW from a companion poker timer and displays them, with a classic-arcade-game celebration animation on each blind change, plus a couple of buttons to remote-control the timer.
 
 Adapted from [bradrblack/poker-pods](https://github.com/bradrblack/poker-pods) (the original LilyGo T-Display S3 / TFT_eSPI pod) to run on the BLING's LED matrix instead of a TFT screen.
